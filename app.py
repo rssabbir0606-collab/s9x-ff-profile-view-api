@@ -1,95 +1,84 @@
+import asyncio
 import os
-import json
-import requests
-from flask import Flask, request, jsonify
+import sys
+import time
+from typing import Dict, Any, List
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+from visitor_engine import (
+    batch_visit_profile,
+    load_all_visitor_bots
+)
 
 app = Flask(__name__)
+CORS(app)
+DEVELOPER_LINK = "https://t.me/TribhujBhai"
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ACCOUNTS_FILE = os.path.join(BASE_DIR, "accounts.json")
-
-
-def load_accounts():
-    with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save_accounts(data):
-    with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-
-
-@app.route("/", methods=["GET"])
-def home():
-    return jsonify({"status": "ok", "message": "FF Visitor API running"})
-
-
-# সব একাউন্ট লিস্ট
-@app.route("/api/accounts", methods=["GET"])
-def get_accounts():
-    return jsonify(load_accounts())
-
-
-# নির্দিষ্ট uid দিয়ে একাউন্ট
-@app.route("/api/account", methods=["GET"])
-def get_account():
-    uid = request.args.get("uid")
-    if not uid:
-        return jsonify({"error": "uid required"}), 400
-    for acc in load_accounts():
-        if str(acc.get("uid")) == str(uid):
-            return jsonify(acc)
-    return jsonify({"error": "not found"}), 404
-
-
-# Visit endpoint
-@app.route("/api/visit", methods=["POST", "GET"])
-def visit():
-    uid = request.args.get("uid") or (request.json.get("uid") if request.is_json else None)
-    if not uid:
-        return jsonify({"error": "uid required"}), 400
-
-    accounts = load_accounts()
-    target = None
-    for acc in accounts:
-        if str(acc.get("uid")) == str(uid):
-            target = acc
-            break
-
-    if not target:
-        return jsonify({"error": "account not found"}), 404
-
-    jwt_token = target.get("jwt_token")
-    if not jwt_token:
-        return jsonify({"error": "no jwt_token"}), 400
-
-    # Free Fire visit API call
-    try:
-        url = "https://clientbp.ggblueshark.com/VisitFriends"
-        headers = {
-            "Authorization": f"Bearer {jwt_token}",
-            "Content-Type": "application/json",
-            "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 9; G011A Build/PQ3A.190705.082118)",
-            "Accept-Encoding": "gzip",
-            "Connection": "keep-alive",
+@app.get("/")
+@app.get("/index")
+def index():
+    return jsonify({
+        "status": "online",
+        "service": "Free Fire Profile Visitor API OB56 (Vercel Ready)",
+        "developer": DEVELOPER_LINK,
+        "total_accounts": len(load_all_visitor_bots()),
+        "endpoints": {
+            "visit": "/visit?uid={target_uid}&region={region}&count={views}",
+            "stats": "/stats"
         }
-        body = {"uid": str(uid)}
+    })
 
-        r = requests.post(url, headers=headers, json=body, timeout=15)
+@app.get("/visit")
+def api_visit():
+    target_uid_raw = request.args.get("uid") or request.args.get("target_uid") or ""
+    region = (request.args.get("region") or "BD").strip().upper()
+    count_raw = request.args.get("count")
+    
+    if not target_uid_raw:
+        return jsonify({
+            "status": "error",
+            "developer": DEVELOPER_LINK,
+            "error": "Missing required parameter 'uid'"
+        }), 400
+        
+    try:
+        target_uid = int(str(target_uid_raw).strip())
+    except ValueError:
+        return jsonify({
+            "status": "error",
+            "developer": DEVELOPER_LINK,
+            "error": "Invalid numeric 'uid'"
+        }), 400
 
-        if r.status_code == 200:
-            return jsonify({"success": True, "uid": uid, "response": r.text[:500]})
-        else:
-            return jsonify({
-                "success": False,
-                "uid": uid,
-                "status_code": r.status_code,
-                "response": r.text[:500]
-            }), 200
+    count = None
+    if count_raw is not None:
+        try:
+            count = min(1000, max(1, int(str(count_raw).strip())))
+        except ValueError:
+            count = None
+        
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        res = loop.run_until_complete(batch_visit_profile(target_uid, count=count, region=region))
+    finally:
+        loop.close()
+        
+    return jsonify(res), (200 if res.get("status") == "success" else 500)
 
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
+@app.get("/stats")
+def api_stats():
+    bots = load_all_visitor_bots()
+    return jsonify({
+        "status": "success",
+        "developer": DEVELOPER_LINK,
+        "total_visitor_accounts": len(bots),
+        "system_status": "READY"
+    })
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
